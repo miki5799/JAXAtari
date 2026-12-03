@@ -197,6 +197,16 @@ class JaxMontezumaRevenge(JaxEnvironment[MontezumaRevengeState, MontezumaRevenge
 
 
 
+    def _collision_maps(self):
+        """The rooms' collision maps as bytes, then the bonus room with its floor collapsed.
+
+        Built from ROOM_COLLISION_MAPS while tracing, so mods that replace the maps apply,
+        and the compiled step reads a constant instead of copying 32-bit maps each frame.
+        """
+        maps = jnp.asarray(self.ROOM_COLLISION_MAPS).astype(jnp.uint8)
+        collapsed = maps[get_room_idx(jnp.int32(24))].at[46:50, 4:156].set(0)
+        return jnp.concatenate([maps, collapsed[None]])
+
     def reset(self, key: jrandom.PRNGKey) -> Tuple[MontezumaRevengeObservation, MontezumaRevengeState]:
         state = MontezumaRevengeState(
             room_id=jnp.array(self.consts.INITIAL_ROOM_ID, dtype=jnp.int32),
@@ -556,12 +566,12 @@ class JaxMontezumaRevenge(JaxEnvironment[MontezumaRevengeState, MontezumaRevenge
         previous_x, previous_y = state.player_x, state.player_y
         is_active = state.death_timer == 0
         room_idx = get_room_idx(state.room_id)
-        room_col_map = self.ROOM_COLLISION_MAPS[room_idx]
-        
         is_bonus_room = state.room_id == 24
         bonus_collapse = jnp.logical_and(is_bonus_room, state.bonus_room_timer == 632)
         floor_dropped = jnp.logical_and(is_bonus_room, state.bonus_room_timer >= 632)
-        room_col_map = jax.lax.select(floor_dropped, room_col_map.at[46:50, 4:156].set(0), room_col_map)
+        # One slice of a constant per frame: the collapsed bonus floor is a 25th map,
+        # built while tracing, rather than a modified copy of the room's map every frame.
+        room_col_map = self._collision_maps()[jnp.where(floor_dropped, len(self.ROOM_COLLISION_MAPS), room_idx)]
         
         platform_active_now = jnp.less(state.platform_cycle, self.consts.PLATFORM_ACTIVE_DURATION)
         previous_score = state.score
@@ -2177,7 +2187,7 @@ class JaxMontezumaRevenge(JaxEnvironment[MontezumaRevengeState, MontezumaRevenge
             # Prevent landing below floor: 
             # If feet are currently inside a floor, push up until they are just above it.
             new_room_idx = get_room_idx(new_room_id)
-            new_room_col_map = self.ROOM_COLLISION_MAPS[new_room_idx]
+            new_room_col_map = self._collision_maps()[new_room_idx]
             safe_px_trans = jnp.clip(new_px + self.consts.PLAYER_WIDTH // 2, 0, self.consts.WIDTH - 1)
 
             def is_inside(py):
